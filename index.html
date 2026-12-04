@@ -5,6 +5,394 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI 손 인식 게임</title>
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 손 인식 게임</title>
+
+<!-- MediaPipe 손 인식 라이브러리 -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 25px 15px;
+  background: linear-gradient(135deg, #15152e, #292958);
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+}
+
+h1 {
+  color: #67e8ff;
+  font-size: 30px;
+}
+
+.description {
+  color: #ccccdd;
+}
+
+.container {
+  max-width: 600px;
+  margin: 25px auto;
+  padding: 20px;
+  background: #222244;
+  border-radius: 22px;
+  box-shadow: 0 8px 30px #0005;
+}
+
+.video-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #080818;
+  border-radius: 15px;
+  overflow: hidden;
+}
+
+video, canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: scaleX(-1);
+}
+
+video {
+  display: none;
+}
+
+canvas {
+  z-index: 2;
+}
+
+#placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #aaaacc;
+  font-size: 18px;
+  z-index: 1;
+}
+
+.buttons {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+button {
+  border: none;
+  border-radius: 12px;
+  padding: 14px 25px;
+  font-size: 17px;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+#startBtn {
+  background: #48e5a0;
+  color: #102c20;
+}
+
+#stopBtn {
+  background: #ff647c;
+  color: white;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+#result {
+  margin-top: 22px;
+  font-size: 34px;
+  font-weight: bold;
+  color: #ffe66d;
+}
+
+#status {
+  margin-top: 15px;
+  padding: 12px;
+  background: #34345c;
+  border-radius: 10px;
+  color: #c5eaff;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+#privacy {
+  color: #a8eacb;
+  font-size: 13px;
+  line-height: 1.7;
+  margin-top: 20px;
+}
+
+</style>
+</head>
+
+<body>
+
+<h1>✋ AI 손 인식 게임</h1>
+<p class="description">
+  카메라에 손을 보여주세요!
+</p>
+
+<div class="container">
+
+  <div class="video-box">
+    <div id="placeholder">
+      📷 카메라를 켜주세요
+    </div>
+
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <div class="buttons">
+    <button id="startBtn">📷 카메라 켜기</button>
+    <button id="stopBtn" disabled>⏹ 카메라 끄기</button>
+  </div>
+
+  <div id="result">손가락: -개</div>
+
+  <div id="status">
+    카메라를 켜면 손 인식이 시작됩니다.
+  </div>
+
+  <div id="privacy">
+    🔒 개인정보 보호 안내<br>
+    영상과 오디오는 저장하거나 외부 서버로 전송하지 않습니다.<br>
+    손 인식은 브라우저에서 로컬 처리됩니다.
+    AI 라이브러리는 CDN에서 불러옵니다.
+  </div>
+
+</div>
+
+<script>
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const startBtn = document.getElementById("startBtn");
+const stopBtn = document.getElementById("stopBtn");
+const result = document.getElementById("result");
+const status = document.getElementById("status");
+const placeholder = document.getElementById("placeholder");
+
+let stream = null;
+let hands = null;
+let cameraRunning = false;
+let processing = false;
+let animationId = null;
+let lastResultTime = 0;
+
+function showError(message) {
+  status.textContent = "⚠️ " + message;
+}
+
+function countFingers(hand) {
+  let count = 0;
+
+  // 엄지
+  if (hand[4].x < hand[3].x) count++;
+
+  // 검지, 중지, 약지, 소지
+  if (hand[8].y < hand[6].y) count++;
+  if (hand[12].y < hand[10].y) count++;
+  if (hand[16].y < hand[14].y) count++;
+  if (hand[20].y < hand[18].y) count++;
+
+  return count;
+}
+
+function drawHand(hand) {
+  if (typeof drawConnectors === "function") {
+    drawConnectors(ctx, hand, HAND_CONNECTIONS, {
+      color: "#00FFFF",
+      lineWidth: 4
+    });
+
+    drawLandmarks(ctx, hand, {
+      color: "#FFFF00",
+      lineWidth: 2
+    });
+  }
+}
+
+async function startCamera() {
+  if (cameraRunning) return;
+
+  try {
+    status.textContent = "카메라 권한을 확인하고 있습니다...";
+
+    if (!navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+      throw new Error(
+        "카메라를 사용할 수 없습니다. HTTPS 주소로 접속해주세요."
+      );
+    }
+
+    if (typeof Hands === "undefined") {
+      throw new Error(
+        "AI 라이브러리를 불러오지 못했습니다. 인터넷 연결을 확인해주세요."
+      );
+    }
+
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: "user",
+        width: { ideal: 640 },
+        height: { ideal: 480 }
+      }
+    });
+
+    video.srcObject = stream;
+    await video.play();
+
+    hands = new Hands({
+      locateFile: file =>
+        "https://cdn.jsdelivr.net/npm/@mediapipe/hands/" + file
+    });
+
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.7,
+      minTrackingConfidence: 0.7
+    });
+
+    hands.onResults(onResults);
+
+    cameraRunning = true;
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    placeholder.style.display = "none";
+
+    status.textContent = "✅ 카메라 실행 중! 손을 보여주세요.";
+
+    processFrame();
+
+  } catch (error) {
+    stopCamera();
+
+    if (error.name === "NotAllowedError") {
+      showError("카메라 권한이 거부되었습니다. 브라우저 설정에서 카메라를 허용해주세요.");
+    } else if (error.name === "NotFoundError") {
+      showError("사용 가능한 카메라를 찾을 수 없습니다.");
+    } else if (error.name === "NotReadableError") {
+      showError("카메라가 다른 프로그램에서 사용 중일 수 있습니다.");
+    } else {
+      showError(error.message || "카메라 실행 중 오류가 발생했습니다.");
+    }
+  }
+}
+
+async function processFrame() {
+  if (!cameraRunning || processing) return;
+
+  if (video.readyState >= 2) {
+    processing = true;
+
+    try {
+      await hands.send({ image: video });
+    } catch (error) {
+      showError("손 인식 오류가 발생했습니다. 카메라를 다시 켜주세요.");
+      stopCamera();
+      return;
+    } finally {
+      processing = false;
+    }
+  }
+
+  if (cameraRunning) {
+    animationId = requestAnimationFrame(processFrame);
+  }
+}
+
+function onResults(data) {
+  if (!cameraRunning) return;
+
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (data.multiHandLandmarks &&
+      data.multiHandLandmarks.length > 0) {
+
+    const hand = data.multiHandLandmarks[0];
+
+    drawHand(hand);
+
+    const count = countFingers(hand);
+
+    result.textContent = "✋ 손가락: " + count + "개";
+    status.textContent = "🎉 손 인식 성공!";
+
+  } else {
+    result.textContent = "손가락: -개";
+    status.textContent = "손을 카메라에 보여주세요!";
+  }
+}
+
+function stopCamera() {
+  cameraRunning = false;
+
+  if (animationId !== null) {
+    cancelAnimationFrame(animationId);
+    animationId = null;
+  }
+
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  }
+
+  video.srcObject = null;
+
+  if (hands) {
+    hands.close();
+    hands = null;
+  }
+
+  processing = false;
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  result.textContent = "손가락: -개";
+  placeholder.style.display = "flex";
+
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+
+  status.textContent = "카메라가 꺼졌습니다.";
+}
+
+startBtn.addEventListener("click", startCamera);
+stopBtn.addEventListener("click", stopCamera);
+
+window.addEventListener("pagehide", stopCamera);
+
+</script>
+
+</body>
+</html>
+
 
 <!-- MediaPipe 손 인식 라이브러리 -->
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
